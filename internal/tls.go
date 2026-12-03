@@ -184,7 +184,7 @@ func generateTLSCerts() (err error) {
 	caTemplate.KeyUsage = x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign
 	caTemplate.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}
 
-	priv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	priv, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	pub := &priv.PublicKey
 	cert, err := x509.CreateCertificate(rand.Reader, &certTemplate, &caTemplate, pub, priv)
 

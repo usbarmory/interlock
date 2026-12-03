@@ -92,7 +92,8 @@ Encrypted volumes:
 
 Asymmetric ciphers:
 
-* OpenPGP (using golang.org/x/crypto/openpgp)
+* OpenPGP (using github.com/ProtonMail/go-crypto/openpgp), generated keys are
+  post-quantum ML-DSA-65+Ed25519 (signing) and ML-KEM-768+X25519 (encryption)
 
 Symmetric ciphers:
 

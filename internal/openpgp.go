@@ -15,10 +15,18 @@ import (
 	"path/filepath"
 	"time"
 
-	"golang.org/x/crypto/openpgp"
-	"golang.org/x/crypto/openpgp/armor"
-	"golang.org/x/crypto/openpgp/packet"
+	"github.com/ProtonMail/go-crypto/openpgp"
+	"github.com/ProtonMail/go-crypto/openpgp/armor"
+	"github.com/ProtonMail/go-crypto/openpgp/packet"
 )
+
+// keyConfig defines the parameters for generated OpenPGP keys, a composite
+// ML-DSA-65+Ed25519 primary key and a ML-KEM-768+X25519 encryption subkey
+// (RFC 9580 v6 keys, draft-ietf-openpgp-pqc).
+var keyConfig = &packet.Config{
+	Algorithm: packet.PubKeyAlgoMldsa65Ed25519,
+	V6Keys:    true,
+}
 
 type openPGP struct {
 	info   cipherInfo
@@ -33,7 +41,7 @@ func init() {
 func (o *openPGP) Init() cipherInterface {
 	o.info = cipherInfo{
 		Name:        "OpenPGP",
-		Description: "OpenPGP (golang.org/x/crypto/openpgp)",
+		Description: "OpenPGP (github.com/ProtonMail/go-crypto/openpgp)",
 		KeyFormat:   "armor",
 		Enc:         true,
 		Dec:         true,
@@ -60,7 +68,7 @@ func (o *openPGP) GenKey(identifier string, email string) (pubKey string, secKey
 		"Version": fmt.Sprintf("INTERLOCK %s OpenPGP generated key", Revision),
 	}
 
-	entity, err := openpgp.NewEntity(identifier, "", email, nil)
+	entity, err := openpgp.NewEntity(identifier, "", email, keyConfig)
 
 	if err != nil {
 		return
@@ -72,8 +80,7 @@ func (o *openPGP) GenKey(identifier string, email string) (pubKey string, secKey
 		return
 	}
 
-	// we use our own function due to issues in openpgp.Serialize (see Serialize() comments)
-	err = serialize(entity, encoder, nil)
+	err = entity.Serialize(encoder)
 
 	if err != nil {
 		return
@@ -90,7 +97,7 @@ func (o *openPGP) GenKey(identifier string, email string) (pubKey string, secKey
 		return
 	}
 
-	err = entity.SerializePrivate(encoder, nil)
+	err = entity.SerializePrivate(encoder, keyConfig)
 
 	if err != nil {
 		return
@@ -134,37 +141,6 @@ func (o *openPGP) SetPassword(password string) (err error) {
 	return
 }
 
-// workaround for https://github.com/golang/go/issues/15353
-func readEntityWithoutExpiredSubkeys(packets *packet.Reader) (entity *openpgp.Entity, err error) {
-	var p packet.Packet
-	var q []packet.Packet
-
-	for {
-		p, err = packets.Next()
-
-		if err == io.EOF {
-			break
-		}
-
-		switch pkt := p.(type) {
-		case *packet.Signature:
-			if pkt.SigType == packet.SigTypeSubkeyBinding && pkt.KeyExpired(time.Now()) {
-				continue
-			}
-		}
-
-		q = append(q, p)
-	}
-
-	for i := range q {
-		packets.Unread(q[len(q)-1-i])
-	}
-
-	entity, err = openpgp.ReadEntity(packets)
-
-	return
-}
-
 func (o *openPGP) SetKey(k key) (err error) {
 	keyPath := filepath.Join(conf.MountPoint, k.Path)
 	keyFile, err := os.Open(keyPath)
@@ -180,8 +156,9 @@ func (o *openPGP) SetKey(k key) (err error) {
 		return
 	}
 
-	reader := packet.NewReader(keyBlock.Body)
-	entity, err := readEntityWithoutExpiredSubkeys(reader)
+	// expired subkeys are ignored by go-crypto when selecting encryption
+	// keys (https://github.com/golang/go/issues/15353)
+	entity, err := openpgp.ReadEntity(packet.NewReader(keyBlock.Body))
 
 	if err != nil {
 		return
@@ -264,7 +241,7 @@ func (o *openPGP) Verify(input *os.File, signature *os.File) (err error) {
 	keyRing := openpgp.EntityList{}
 	keyRing = append(keyRing, o.pubKey)
 
-	_, err = openpgp.CheckArmoredDetachedSignature(keyRing, input, signature)
+	_, err = openpgp.CheckArmoredDetachedSignature(keyRing, input, signature, nil)
 
 	return
 }
@@ -285,6 +262,24 @@ func algoName(algo packet.PublicKeyAlgorithm) (name string) {
 		name = "ECDH"
 	case packet.PubKeyAlgoECDSA:
 		name = "ECDSA"
+	case packet.PubKeyAlgoEdDSA:
+		name = "EdDSA"
+	case packet.PubKeyAlgoX25519:
+		name = "X25519"
+	case packet.PubKeyAlgoX448:
+		name = "X448"
+	case packet.PubKeyAlgoEd25519:
+		name = "Ed25519"
+	case packet.PubKeyAlgoEd448:
+		name = "Ed448"
+	case packet.PubKeyAlgoMlkem768X25519:
+		name = "ML-KEM-768+X25519"
+	case packet.PubKeyAlgoMlkem1024X448:
+		name = "ML-KEM-1024+X448"
+	case packet.PubKeyAlgoMldsa65Ed25519:
+		name = "ML-DSA-65+Ed25519"
+	case packet.PubKeyAlgoMldsa87Ed448:
+		name = "ML-DSA-87+Ed448"
 	default:
 	}
 
@@ -323,7 +318,7 @@ func getKeyInfo(entity *openpgp.Entity) (info string) {
 
 	for _, sub := range entity.Subkeys {
 		bitLength, _ := sub.PublicKey.BitLength()
-		info += fmt.Sprintf("    %v/%v %v [expired: %v]\n", algoName(sub.PublicKey.PubKeyAlgo), bitLength, sub.Sig.CreationTime, sub.Sig.KeyExpired(time.Now()))
+		info += fmt.Sprintf("    %v/%v %v [expired: %v]\n", algoName(sub.PublicKey.PubKeyAlgo), bitLength, sub.Sig.CreationTime, sub.PublicKey.KeyExpired(sub.Sig, time.Now()))
 	}
 
 	info += "  Revocations:\n"
@@ -333,49 +328,6 @@ func getKeyInfo(entity *openpgp.Entity) (info string) {
 	}
 
 	return
-}
-
-// entity.Serialize() does not generate valid encryption keys because of lack
-// of self signatures, we adapt SerializePrivate() for public key material.
-//
-// Additionally we address the fact that NewEntity returns key material not
-// compatible with its own package Encrypt function due to lack of the optional
-// PreferredHash Signature attribute.
-func serialize(e *openpgp.Entity, w io.Writer, config *packet.Config) (err error) {
-	err = e.PrimaryKey.Serialize(w)
-	if err != nil {
-		return
-	}
-	for _, ident := range e.Identities {
-		ident.SelfSignature.PreferredHash = []uint8{8}
-		err = ident.UserId.Serialize(w)
-		if err != nil {
-			return
-		}
-		err = ident.SelfSignature.SignUserId(ident.UserId.Id, e.PrimaryKey, e.PrivateKey, config)
-		if err != nil {
-			return
-		}
-		err = ident.SelfSignature.Serialize(w)
-		if err != nil {
-			return
-		}
-	}
-	for _, subkey := range e.Subkeys {
-		err = subkey.PublicKey.Serialize(w)
-		if err != nil {
-			return
-		}
-		err = subkey.Sig.SignKey(subkey.PublicKey, e.PrivateKey, config)
-		if err != nil {
-			return
-		}
-		err = subkey.Sig.Serialize(w)
-		if err != nil {
-			return
-		}
-	}
-	return nil
 }
 
 func (o *openPGP) GenOTP(timestamp int64) (otp string, exp int64, err error) {

@@ -211,7 +211,7 @@ func (o *openPGP) Decrypt(input *os.File, output *os.File, verify bool) (err err
 	keyRing = append(keyRing, o.secKey)
 
 	if o.pubKey != nil {
-		keyRing = append(keyRing, o.secKey)
+		keyRing = append(keyRing, o.pubKey)
 	}
 
 	messageDetails, err := openpgp.ReadMessage(input, keyRing, nil, nil)
